@@ -1,0 +1,270 @@
+Eméritos Julgadores,
+
+O requerente vem, por meio desta, solicitar o cancelamento da notificação de autuação em questão, uma vez que sempre se pautou pelo cumprimento rigoroso da legislação de trânsito.
+
+Conforme a notificação, o condutor do veículo de placa FCV7086 teria sido flagrado transitando na AV ANTONIO JOAQUIM DE MOURA ANDRADE (MARGINAL PINHEIROS/IBIRAPUERA), NUMERO 175, na cidade de São Paulo, no dia 14/01/2026, às 08:05h.
+
+No entanto, o auto de infração deve ser anulado pelos seguintes motivos:
+
+O recorrente esclarece que a multa é indevida, pois o veículo em questão goza de isenção ao rodízio de veículos, conforme previsto no Decreto nº 38.815/99, artigo 5º, inciso VI, alínea "j", que estabelece a isenção para veículos conduzidos por pessoas com deficiência ou que realizam o transporte de pessoas com deficiência. O veículo de placa FCV7086 é utilizado para o transporte de uma pessoa com deficiencia na lombar, conforme documentação anexa.
+
+O requerente destaca que já efetuou a solicitação do cadastro de isenção junto ao Departamento de Operação do Sistema Viário (DSV), o que torna evidente a nulidade do presente auto de infração.
+
+Dessa forma, é plenamente justificável o cancelamento da penalidade aplicada, com a consequente anulação dos débitos e das respectivas pontuações no prontuário da CNH. Ante o exposto, requer o deferimento do presente recurso, com a intimação para o arquivamento do auto de infração, e o cancelamento da multa.
+
+nestes termos, pede deferimento.
+
+
+
+create or replace external table `netflix-pipeline-gutaguchi.netflix_raw.raw_movies`
+(
+  movieId string,
+  title string,
+  genres string,
+
+)
+options(
+  format = 'csv',
+  uris = ['gs://gutaguchi-netflix-data/bronze/movies.csv'],
+  skip_leading_rows = 1,
+  allow_quoted_newlines = TRUE,
+  allow_jagged_rows = TRUE
+);
+
+
+
+create or replace external table `netflix-pipeline-gutaguchi.netflix_raw.raw_belief_data`
+(
+  userId string,
+  movieId string,
+  isSeen string,
+  watchDate string,
+  userElicitRating string,
+  userPredictRating string,
+  userCertainty string,
+  tstamp string,
+  movie_idx string,
+  source string,
+  systemPredictRating string,
+)
+options(
+  format = 'csv',
+  uris = ['gs://gutaguchi-netflix-data/bronze/belief_data.csv'],
+  skip_leading_rows = 1,
+  allow_quoted_newlines = TRUE,
+  allow_jagged_rows = TRUE
+);
+
+
+
+create or replace external table `netflix-pipeline-gutaguchi.netflix_raw.raw_movie_elicitation_set`
+(
+  movieId string,
+  month_idx string,
+  source string,
+  tstamp string,
+)
+options(
+  format = 'csv',
+  uris = ['gs://gutaguchi-netflix-data/bronze/movie_elicitation_set.csv'],
+  skip_leading_rows = 1,
+  allow_quoted_newlines = TRUE,
+  allow_jagged_rows = TRUE
+);
+
+create or replace external table `netflix-pipeline-gutaguchi.netflix_raw.raw_ratings_for_additional_users`
+(
+  userId string,
+  movieId string,
+  rating string,
+  tstamp string,
+)
+options(
+  format = 'csv',
+  uris = ['gs://gutaguchi-netflix-data/bronze/ratings_for_additional_users.csv'],
+  skip_leading_rows = 1,
+  allow_quoted_newlines = TRUE,
+  allow_jagged_rows = TRUE
+);
+
+create or replace external table `netflix-pipeline-gutaguchi.netflix_raw.raw_user_rating_history`
+(
+  userId string,
+  movieId string,
+  rating string,
+  tstamp string,
+)
+options(
+  format = 'csv',
+  uris = ['gs://gutaguchi-netflix-data/bronze/user_rating_history.csv'],
+  skip_leading_rows = 1,
+  allow_quoted_newlines = TRUE,
+  allow_jagged_rows = TRUE
+);
+create or replace external table `netflix-pipeline-gutaguchi.netflix_raw.raw_user_recommendation_history`
+(
+  userId string,
+  tstamp string,
+  movieId string,
+  predictedRating string,
+
+)
+options(
+  format = 'csv',
+  uris = ['gs://gutaguchi-netflix-data/bronze/user_recommendation_history.csv'],
+  skip_leading_rows = 1,
+  allow_quoted_newlines = TRUE,
+  allow_jagged_rows = TRUE
+);
+
+
+=======================================================================================
+create or replace table `netflix-pipeline-gutaguchi.netflix_analytical.dim_movies` as
+
+select safe_cast(movieID as int64) as movie_id,
+        cast(title as string) as title,
+        cast(genres as string) as genres,
+        safe_cast(regexp_extract(cast(title as string), r'\((\d{4})\)\s*$') as int64) as release_year
+from `netflix-pipeline-gutaguchi.netflix_raw.raw_movies`
+
+;
+
+create or replace table `netflix-pipeline-gutaguchi.netflix_analytical.fact_ratings` as
+with all_rating as (
+  select 
+    safe_cast(nullif(userId, '') as int64) as user_id,
+    safe_cast(nullif(movieId, '') as int64) as movie_id,
+    safe_cast(nullif(nullif(rating, 'NA'), '') as float64) as rating,
+    
+    coalesce(
+      safe.parse_timestamp('%Y-%m-%d %H:%M:%S%Ez', tstamp),
+      safe.parse_timestamp('%Y-%m-%d %H:%M:%S', tstamp)
+    ) as rating_ts,
+
+    'user_rating_history' as src
+  from `netflix-pipeline-gutaguchi.netflix_raw.raw_user_rating_history`
+
+union all
+
+  select 
+    safe_cast(nullif(userId, '') as int64) as user_id,
+    safe_cast(nullif(movieId, '') as int64) as movie_id,
+    safe_cast(nullif(nullif(rating, 'NA'), '') as float64) as rating,
+    
+    coalesce(
+      safe.parse_timestamp('%Y-%m-%d %H:%M:%S%Ez', tstamp),
+      safe.parse_timestamp('%Y-%m-%d %H:%M:%S', tstamp)
+    ) as rating_ts,
+
+    'ratings_for_additional_users' as src
+  from `netflix-pipeline-gutaguchi.netflix_raw.raw_ratings_for_additional_users`
+
+)
+
+select user_id,
+        movie_id,
+        rating,
+        rating_ts,
+        src
+from all_rating
+where user_id is not null
+and movie_id is not null
+and rating is not null
+and rating_ts is not null
+;
+
+=============================================================
+
+VIEW
+
+CREATE OR REPLACE VIEW `netflix-pipeline-gutaguchi.netflix_analytical.vw_user_activity` as 
+select user_id,
+      count(*) as total_ratings,
+      count(distinct movie_id) as distinct_movies_rated,
+      avg(rating) as avg_rating,
+      stddev(rating) as std_rating,
+      min(rating_ts) as first_activity_ts,
+      max(rating_ts) as last_activity_ts
+from `netflix-pipeline-gutaguchi.netflix_analytical.fact_ratings`
+group by 1
+order by total_ratings desc, avg_rating desc
+;
+
+CREATE OR REPLACE VIEW `netflix-pipeline-gutaguchi.netflix_analytical.vw_movie_kpis` as 
+select r.movie_id,
+      m.title,
+      m.genres,
+      m.release_year,
+      count(*) as total_ratings,
+      avg(r.rating) as avg_rating,
+      stddev(r.rating) as std_rating,
+      min(r.rating_ts) as first_rating_ts,
+      max(r.rating_ts) as last_rating_ts
+from `netflix-pipeline-gutaguchi.netflix_analytical.fact_ratings` r
+left join `netflix-pipeline-gutaguchi.netflix_analytical.dim_movies` m
+      on r.movie_id = m.movie_id
+group by 1,2,3,4
+;
+
+CREATE OR REPLACE VIEW `netflix-pipeline-gutaguchi.netflix_analytical.vw_top_movies` as 
+select movie_id,
+      title,
+      genres,
+      release_year,
+      total_ratings,
+      round(avg_rating, 2) as avg_rating
+from `netflix-pipeline-gutaguchi.netflix_analytical.vw_movie_kpis`
+where total_ratings >= 20
+and avg_rating between 0 and 5
+order by avg_rating desc, total_ratings desc
+;
+
+CREATE OR REPLACE VIEW `netflix-pipeline-gutaguchi.netflix_analytical.vw_genre_performance` as 
+with exploded as (
+      select r.rating,
+            genre
+      from `netflix-pipeline-gutaguchi.netflix_analytical.fact_ratings` r
+      inner join `netflix-pipeline-gutaguchi.netflix_analytical.dim_movies` m
+            on r.movie_id = m.movie_id
+      cross join unnest(split(coalesce(m.genres, ''), '|')) as genre
+)
+select genre,
+      count(*) as total_ratings,
+      avg(rating) as avg_rating,
+      stddev(rating) as std_rating
+from exploded
+where genre is not null
+and genre != ''
+and genre != '(no genres listed)'
+group by 1
+;
+
+CREATE OR REPLACE VIEW `netflix-pipeline-gutaguchi.netflix_analytical.vw_ratings_heatmap` as 
+select      
+      extract(YEAR FROM rating_ts) as year,
+      extract(MONTH from rating_ts) as month_number, 
+      format_timestamp('%b', rating_ts) as month_name,
+      count(*) as total_ratings
+from `netflix-pipeline-gutaguchi.netflix_analytical.fact_ratings`
+group by year, month_number, month_name
+order by year, month_number
+;
+
+CREATE OR REPLACE VIEW `netflix-pipeline-gutaguchi.netflix_analytical.vw_scatter_popularity_vs_quality` as 
+select  movie_id,
+      title,
+      genres,
+      release_year,
+      total_ratings,
+      avg_rating
+from `netflix-pipeline-gutaguchi.netflix_analytical.vw_movie_kpis`
+where total_ratings >= 50
+
+
+
+
+
+
+
+
+
